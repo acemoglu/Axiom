@@ -394,6 +394,49 @@ final class SoundnessTests: XCTestCase {
         )
     }
 
+    /// `Wrap` stores a closed `List A`. List's covariant parameter is composed through,
+    /// so `Wrap Type₀ ≤ Wrap Type₁`.
+    func testClosedForeignInductiveParameterComposes() throws {
+        let env = try wrapListEnvironment()
+        let lower = apply("Wrap", .universe(0))
+        let upper = apply("Wrap", .universe(1))
+        var checker = TypeChecker(declarations: env)
+        XCTAssertNoThrow(
+            try checker.checkTermMatchesType(.variable("w"), expected: upper, environment: ["w": lower])
+        )
+        assertTypeMismatch(
+            checker: &checker,
+            .variable("w"),
+            expected: lower,
+            environment: ["w": upper]
+        )
+        XCTAssertFalse(try Conversion().areDefinitionallyEqual(lower, upper))
+    }
+
+    /// Mutual Tree/Forest still refuse to lift: cycle detection keeps the occurrence invariant.
+    func testMutualInductiveParameterStaysInvariant() throws {
+        let env = try mutualTreeForestEnvironment()
+        var checker = TypeChecker(declarations: env)
+        assertTypeMismatch(
+            checker: &checker,
+            .variable("t"),
+            expected: apply("Tree", .universe(1)),
+            environment: ["t": apply("Tree", .universe(0))]
+        )
+        assertTypeMismatch(
+            checker: &checker,
+            .variable("t"),
+            expected: apply("Tree", .universe(0)),
+            environment: ["t": apply("Tree", .universe(1))]
+        )
+        assertTypeMismatch(
+            checker: &checker,
+            .variable("f"),
+            expected: apply("Forest", .universe(1)),
+            environment: ["f": apply("Forest", .universe(0))]
+        )
+    }
+
     func testLetSubstitutesValueAndHasBodyType() throws {
         let env = try natEnvironment()
         let term = Term.localLet(
@@ -1263,6 +1306,78 @@ final class SoundnessTests: XCTestCase {
             )
         ))
         try env.closeInductive("Pair")
+        return env
+    }
+
+    private func wrapListEnvironment() throws -> DeclarationEnvironment {
+        var env = try listEnvironment()
+        let parameter = Term.universe(2)
+        let listed = apply("List", .variable("A"))
+        try env.add(Declaration(name: "Wrap", kind: .inductive, type: cumulativeFamilyType()))
+        try env.add(Declaration(
+            name: "wrap",
+            kind: .constructor,
+            type: Term.pi(
+                param: "A",
+                type: parameter,
+                body: Term.pi(param: "xs", type: listed, body: apply("Wrap", .variable("A")))
+            )
+        ))
+        try env.closeInductive("Wrap")
+        return env
+    }
+
+    /// `Tree A` stores a `Forest A`; `Forest A` stores a `Tree A`. Same mutual block.
+    private func mutualTreeForestEnvironment() throws -> DeclarationEnvironment {
+        let parameter = Term.universe(2)
+        let element = Term.variable("A")
+        var env = DeclarationEnvironment()
+        try env.add(Declaration(name: "Tree", kind: .inductive, type: cumulativeFamilyType()))
+        try env.add(Declaration(name: "Forest", kind: .inductive, type: cumulativeFamilyType()))
+        try env.add(Declaration(
+            name: "node",
+            kind: .constructor,
+            type: Term.pi(
+                param: "A",
+                type: parameter,
+                body: Term.pi(
+                    param: "x",
+                    type: element,
+                    body: Term.pi(
+                        param: "children",
+                        type: apply("Forest", element),
+                        body: apply("Tree", element)
+                    )
+                )
+            )
+        ))
+        try env.add(Declaration(
+            name: "leaf",
+            kind: .constructor,
+            type: Term.pi(
+                param: "A",
+                type: parameter,
+                body: apply("Forest", element)
+            )
+        ))
+        try env.add(Declaration(
+            name: "consForest",
+            kind: .constructor,
+            type: Term.pi(
+                param: "A",
+                type: parameter,
+                body: Term.pi(
+                    param: "t",
+                    type: apply("Tree", element),
+                    body: Term.pi(
+                        param: "f",
+                        type: apply("Forest", element),
+                        body: apply("Forest", element)
+                    )
+                )
+            )
+        ))
+        try env.closeInductive(mutualBlock: ["Tree", "Forest"])
         return env
     }
 

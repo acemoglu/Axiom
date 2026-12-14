@@ -716,8 +716,10 @@ public struct TypeChecker {
     /// `Type_ℓ ≤ Type_κ` when the level constraint set proves `ℓ ≤ κ`, lifted through Π.
     /// Domains are contravariant and codomains are covariant.
     /// Each parameter of a closed inductive lifts on its own. Positive gives `List A ≤ List B`
-    /// and `Pair A B ≤ Pair A' B'`. Negative gives `Pred B ≤ Pred A`. Indices, and a parameter
-    /// that occurs both ways, stay on definitional equality. This is not definitional equality.
+    /// and `Pair A B ≤ Pair A' B'`. Negative gives `Pred B ≤ Pred A`. A closed foreign
+    /// inductive composes (`Wrap` storing `List A` stays covariant). Indices, a parameter
+    /// that occurs both ways, and an occurrence under another inductive of the same mutual
+    /// block stay on definitional equality. This is not definitional equality.
     private mutating func cumulativelySubsumes(subtype: Term, supertype: Term) throws -> Bool {
         let lower = try normalizedForComparison(subtype)
         let upper = try normalizedForComparison(supertype)
@@ -789,8 +791,15 @@ public struct TypeChecker {
     }
 
     /// One variance per parameter, in order. A parameter with no single polarity is invariant.
-    private func parameterVariances(of name: String) -> [SingleParameterVariance]? {
-        guard let declaration = declarations.lookup(name),
+    ///
+    /// `visiting` breaks cycles when composing through another closed inductive: a re-entry
+    /// of `name` is treated as refused for that occurrence, so mutual blocks stay invariant.
+    private func parameterVariances(
+        of name: String,
+        visiting: Set<String> = []
+    ) -> [SingleParameterVariance]? {
+        guard !visiting.contains(name),
+              let declaration = declarations.lookup(name),
               declaration.kind == .inductive
         else { return nil }
         let arity = leadingPiCount(declaration.type)
@@ -801,6 +810,8 @@ public struct TypeChecker {
         }
         guard opened.count == constructors.count else { return nil }
         let prefix = opened.map(\.prefix).min() ?? 0
+        var nextVisiting = visiting
+        nextVisiting.insert(name)
         var uses = Array(repeating: ParameterOccurrence.absent, count: prefix)
         for constructor in opened {
             let parameters = Array(constructor.binders.prefix(prefix))
@@ -821,7 +832,8 @@ public struct TypeChecker {
                             parameters: parameters,
                             in: domain,
                             positive: true,
-                            inductiveName: name
+                            inductiveName: name,
+                            visiting: nextVisiting
                         )
                     )
                 }
@@ -885,7 +897,8 @@ public struct TypeChecker {
         parameters: [String],
         in term: Term,
         positive: Bool,
-        inductiveName: String
+        inductiveName: String,
+        visiting: Set<String>
     ) -> ParameterOccurrence {
         switch term.kind {
         case .variable(let name):
@@ -897,7 +910,8 @@ public struct TypeChecker {
                 parameters: parameters,
                 in: domain,
                 positive: !positive,
-                inductiveName: inductiveName
+                inductiveName: inductiveName,
+                visiting: visiting
             )
             var used = term.freeVariables
             used.insert(parameter)
@@ -907,7 +921,8 @@ public struct TypeChecker {
                 parameters: parameters,
                 in: body.instantiated(with: .variable(name)),
                 positive: positive,
-                inductiveName: inductiveName
+                inductiveName: inductiveName,
+                visiting: visiting
             )
             return merge(domainUse, bodyUse)
         case .application:
@@ -923,10 +938,92 @@ public struct TypeChecker {
                arguments.dropFirst(parameters.count).allSatisfy({ !$0.freeVariables.contains(parameter) }) {
                 return .absent
             }
+            if let foreignName = closedForeignInductiveName(head, otherThan: inductiveName) {
+                return composeThroughClosedInductive(
+                    foreignName,
+                    arguments: arguments,
+                    parameter: parameter,
+                    parameters: parameters,
+                    positive: positive,
+                    inductiveName: inductiveName,
+                    visiting: visiting
+                )
+            }
             return term.freeVariables.contains(parameter) ? .refused : .absent
         default:
             return term.freeVariables.contains(parameter) ? .refused : .absent
         }
+    }
+
+    /// Head of a closed inductive application that is not `inductiveName`.
+    private func closedForeignInductiveName(_ head: Term, otherThan inductiveName: String) -> String? {
+        guard let rawName = InductiveFamily.eliminationHeadName(head),
+              let declaration = declarations.lookup(rawName)
+                ?? declarations.lookup(resolvingQualifiedName: rawName),
+              declaration.kind == .inductive,
+              declaration.name != inductiveName,
+              declarations.isInductiveClosed(declaration.name)
+        else { return nil }
+        return declaration.name
+    }
+
+    /// Walk arguments of closed `J` under `J`'s own parameter variances.
+    private func composeThroughClosedInductive(
+        _ foreignName: String,
+        arguments: [Term],
+        parameter: String,
+        parameters: [String],
+        positive: Bool,
+        inductiveName: String,
+        visiting: Set<String>
+    ) -> ParameterOccurrence {
+        guard let variances = parameterVariances(of: foreignName, visiting: visiting),
+              variances.count <= arguments.count
+        else {
+            return arguments.contains(where: { $0.freeVariables.contains(parameter) })
+                ? .refused
+                : .absent
+        }
+        var result: ParameterOccurrence = .absent
+        for index in arguments.indices {
+            let argument = arguments[index]
+            if index < variances.count {
+                switch variances[index] {
+                case .covariant:
+                    result = merge(
+                        result,
+                        scanning(
+                            parameter,
+                            parameters: parameters,
+                            in: argument,
+                            positive: positive,
+                            inductiveName: inductiveName,
+                            visiting: visiting
+                        )
+                    )
+                case .contravariant:
+                    result = merge(
+                        result,
+                        scanning(
+                            parameter,
+                            parameters: parameters,
+                            in: argument,
+                            positive: !positive,
+                            inductiveName: inductiveName,
+                            visiting: visiting
+                        )
+                    )
+                case .invariant:
+                    if argument.freeVariables.contains(parameter) {
+                        return .refused
+                    }
+                }
+            } else if argument.freeVariables.contains(parameter) {
+                return .refused
+            }
+            if case .refused = result { return .refused }
+        }
+        return result
     }
 
     private func merge(_ left: ParameterOccurrence, _ right: ParameterOccurrence) -> ParameterOccurrence {
