@@ -72,6 +72,8 @@ public struct DeclarationEnvironment: Equatable, Sendable {
     private var declarationsByName: [String: Declaration] = [:]
     private var qualifiedToName: [String: String] = [:]
     private var closedInductives: Set<String> = []
+    /// Each closed inductive maps to the mutual block it was finalized with.
+    private var mutualBlockByName: [String: Set<String>] = [:]
 
     public init() {}
 
@@ -227,6 +229,11 @@ public struct DeclarationEnvironment: Equatable, Sendable {
         closedInductives.contains(inductiveName)
     }
 
+    /// The mutual block recorded when `inductiveName` was closed. Singleton if closed alone.
+    public func mutualBlock(containing inductiveName: String) -> Set<String> {
+        mutualBlockByName[inductiveName] ?? (closedInductives.contains(inductiveName) ? [inductiveName] : [])
+    }
+
     /// Finalizes a single inductive or indexed-family block, then marks it closed.
     public mutating func closeInductive(_ inductiveName: String) throws {
         try closeInductive(mutualBlock: [inductiveName])
@@ -293,6 +300,9 @@ public struct DeclarationEnvironment: Equatable, Sendable {
         }
 
         closedInductives.formUnion(mutualBlock)
+        for inductiveName in mutualBlock {
+            mutualBlockByName[inductiveName] = mutualBlock
+        }
     }
 
     /// Rejects a definition, theorem, or constant that yields a closed empty inductive.

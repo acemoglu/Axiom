@@ -413,15 +413,16 @@ final class SoundnessTests: XCTestCase {
         XCTAssertFalse(try Conversion().areDefinitionallyEqual(lower, upper))
     }
 
-    /// Mutual Tree/Forest still refuse to lift: cycle detection keeps the occurrence invariant.
-    func testMutualInductiveParameterStaysInvariant() throws {
+    /// Mutual Tree/Forest share a covariant parameter; the fixpoint lets both lift.
+    func testMutualInductiveParameterLifts() throws {
         let env = try mutualTreeForestEnvironment()
         var checker = TypeChecker(declarations: env)
-        assertTypeMismatch(
-            checker: &checker,
-            .variable("t"),
-            expected: apply("Tree", .universe(1)),
-            environment: ["t": apply("Tree", .universe(0))]
+        XCTAssertNoThrow(
+            try checker.checkTermMatchesType(
+                .variable("t"),
+                expected: apply("Tree", .universe(1)),
+                environment: ["t": apply("Tree", .universe(0))]
+            )
         )
         assertTypeMismatch(
             checker: &checker,
@@ -429,11 +430,24 @@ final class SoundnessTests: XCTestCase {
             expected: apply("Tree", .universe(0)),
             environment: ["t": apply("Tree", .universe(1))]
         )
+        XCTAssertNoThrow(
+            try checker.checkTermMatchesType(
+                .variable("f"),
+                expected: apply("Forest", .universe(1)),
+                environment: ["f": apply("Forest", .universe(0))]
+            )
+        )
         assertTypeMismatch(
             checker: &checker,
             .variable("f"),
-            expected: apply("Forest", .universe(1)),
-            environment: ["f": apply("Forest", .universe(0))]
+            expected: apply("Forest", .universe(0)),
+            environment: ["f": apply("Forest", .universe(1))]
+        )
+        XCTAssertFalse(
+            try Conversion().areDefinitionallyEqual(
+                apply("Tree", .universe(0)),
+                apply("Tree", .universe(1))
+            )
         )
     }
 

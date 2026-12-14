@@ -70,6 +70,59 @@ final class TerminationTests: XCTestCase {
         )
     }
 
+    /// Nested match on a pattern binder: `half (succ (succ m))` descends through `k` then `m`.
+    func testAllowsNestedMatchOnStructuralBinder() throws {
+        let half = Term.abstraction(
+            param: "n",
+            type: nat,
+            body: Term.match(
+                scrutinee: .variable("n"),
+                motive: natMotive(returnType: nat),
+                cases: [
+                    "zero": .variable("zero"),
+                    "succ": Term.abstraction(
+                        param: "k",
+                        type: nat,
+                        body: Term.match(
+                            scrutinee: .variable("k"),
+                            motive: natMotive(returnType: nat),
+                            cases: [
+                                "zero": .variable("zero"),
+                                "succ": Term.abstraction(
+                                    param: "m",
+                                    type: nat,
+                                    body: Term.application(
+                                        function: .variable("succ"),
+                                        argument: Term.application(
+                                            function: .variable("half"),
+                                            argument: .variable("m")
+                                        )
+                                    )
+                                ),
+                            ]
+                        )
+                    ),
+                ]
+            )
+        )
+
+        XCTAssertNoThrow(
+            try TerminationChecker().checkDefinition(name: "half", value: half)
+        )
+
+        var checker = TypeChecker(declarations: try natEnvironment())
+        XCTAssertNoThrow(
+            try checker.checkDeclaration(
+                Declaration(
+                    name: "half",
+                    kind: .definition,
+                    type: Term.pi(param: "n", type: nat, body: nat),
+                    value: half
+                )
+            )
+        )
+    }
+
     func testRejectsRecursionOnSameScrutinee() throws {
         let loop = Term.abstraction(
             param: "n",

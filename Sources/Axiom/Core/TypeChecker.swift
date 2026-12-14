@@ -717,9 +717,9 @@ public struct TypeChecker {
     /// Domains are contravariant and codomains are covariant.
     /// Each parameter of a closed inductive lifts on its own. Positive gives `List A ≤ List B`
     /// and `Pair A B ≤ Pair A' B'`. Negative gives `Pred B ≤ Pred A`. A closed foreign
-    /// inductive composes (`Wrap` storing `List A` stays covariant). Indices, a parameter
-    /// that occurs both ways, and an occurrence under another inductive of the same mutual
-    /// block stay on definitional equality. This is not definitional equality.
+    /// inductive composes (`Wrap` storing `List A` stays covariant). Mutual blocks solve
+    /// variance together (`Tree`/`Forest`). Indices, and a parameter that occurs both ways,
+    /// stay on definitional equality. This is not definitional equality.
     private mutating func cumulativelySubsumes(subtype: Term, supertype: Term) throws -> Bool {
         let lower = try normalizedForComparison(subtype)
         let upper = try normalizedForComparison(supertype)
@@ -792,14 +792,78 @@ public struct TypeChecker {
 
     /// One variance per parameter, in order. A parameter with no single polarity is invariant.
     ///
-    /// `visiting` breaks cycles when composing through another closed inductive: a re-entry
-    /// of `name` is treated as refused for that occurrence, so mutual blocks stay invariant.
+    /// Mutual blocks are solved together: start optimistic (all covariant), rescan with the
+    /// current estimates until the assignment stabilizes. Closed inductives outside the block
+    /// still compose through their finished variances.
     private func parameterVariances(
         of name: String,
         visiting: Set<String> = []
     ) -> [SingleParameterVariance]? {
-        guard !visiting.contains(name),
-              let declaration = declarations.lookup(name),
+        let block = declarations.mutualBlock(containing: name)
+        if block.count > 1 {
+            return mutualBlockVariances(block)?[name]
+        }
+        return computeParameterVariances(
+            of: name,
+            visiting: visiting,
+            mutualEstimates: nil
+        )
+    }
+
+    /// Fixpoint over a mutual block. Optimistic start; tighten when occurrences refuse.
+    private func mutualBlockVariances(
+        _ block: Set<String>
+    ) -> [String: [SingleParameterVariance]]? {
+        var estimates: [String: [SingleParameterVariance]] = [:]
+        for inductiveName in block {
+            guard let declaration = declarations.lookup(inductiveName),
+                  declaration.kind == .inductive
+            else { return nil }
+            let prefix = mutualParameterCount(of: inductiveName) ?? 0
+            estimates[inductiveName] = Array(repeating: .covariant, count: prefix)
+        }
+        let ordered = block.sorted()
+        for _ in 0..<block.count * 4 + 4 {
+            var next = estimates
+            var changed = false
+            for inductiveName in ordered {
+                guard let computed = computeParameterVariances(
+                    of: inductiveName,
+                    visiting: block,
+                    mutualEstimates: estimates
+                ) else { return nil }
+                if next[inductiveName] != computed {
+                    next[inductiveName] = computed
+                    changed = true
+                }
+            }
+            estimates = next
+            if !changed { return estimates }
+        }
+        return estimates
+    }
+
+    private func mutualParameterCount(of name: String) -> Int? {
+        guard let declaration = declarations.lookup(name),
+              declaration.kind == .inductive
+        else { return nil }
+        let arity = leadingPiCount(declaration.type)
+        let constructors = declarations.constructors(for: name)
+        guard !constructors.isEmpty else { return 0 }
+        let opened = constructors.compactMap {
+            openConstructor($0.type, inductiveName: name, arity: arity)
+        }
+        guard opened.count == constructors.count else { return nil }
+        return opened.map(\.prefix).min() ?? 0
+    }
+
+    private func computeParameterVariances(
+        of name: String,
+        visiting: Set<String>,
+        mutualEstimates: [String: [SingleParameterVariance]]?
+    ) -> [SingleParameterVariance]? {
+        if mutualEstimates == nil, visiting.contains(name) { return nil }
+        guard let declaration = declarations.lookup(name),
               declaration.kind == .inductive
         else { return nil }
         let arity = leadingPiCount(declaration.type)
@@ -833,7 +897,8 @@ public struct TypeChecker {
                             in: domain,
                             positive: true,
                             inductiveName: name,
-                            visiting: nextVisiting
+                            visiting: nextVisiting,
+                            mutualEstimates: mutualEstimates
                         )
                     )
                 }
@@ -898,7 +963,8 @@ public struct TypeChecker {
         in term: Term,
         positive: Bool,
         inductiveName: String,
-        visiting: Set<String>
+        visiting: Set<String>,
+        mutualEstimates: [String: [SingleParameterVariance]]?
     ) -> ParameterOccurrence {
         switch term.kind {
         case .variable(let name):
@@ -911,7 +977,8 @@ public struct TypeChecker {
                 in: domain,
                 positive: !positive,
                 inductiveName: inductiveName,
-                visiting: visiting
+                visiting: visiting,
+                mutualEstimates: mutualEstimates
             )
             var used = term.freeVariables
             used.insert(parameter)
@@ -922,7 +989,8 @@ public struct TypeChecker {
                 in: body.instantiated(with: .variable(name)),
                 positive: positive,
                 inductiveName: inductiveName,
-                visiting: visiting
+                visiting: visiting,
+                mutualEstimates: mutualEstimates
             )
             return merge(domainUse, bodyUse)
         case .application:
@@ -946,7 +1014,8 @@ public struct TypeChecker {
                     parameters: parameters,
                     positive: positive,
                     inductiveName: inductiveName,
-                    visiting: visiting
+                    visiting: visiting,
+                    mutualEstimates: mutualEstimates
                 )
             }
             return term.freeVariables.contains(parameter) ? .refused : .absent
@@ -975,11 +1044,20 @@ public struct TypeChecker {
         parameters: [String],
         positive: Bool,
         inductiveName: String,
-        visiting: Set<String>
+        visiting: Set<String>,
+        mutualEstimates: [String: [SingleParameterVariance]]?
     ) -> ParameterOccurrence {
-        guard let variances = parameterVariances(of: foreignName, visiting: visiting),
-              variances.count <= arguments.count
-        else {
+        let variances: [SingleParameterVariance]
+        if let estimate = mutualEstimates?[foreignName] {
+            variances = estimate
+        } else if let computed = parameterVariances(of: foreignName, visiting: visiting) {
+            variances = computed
+        } else {
+            return arguments.contains(where: { $0.freeVariables.contains(parameter) })
+                ? .refused
+                : .absent
+        }
+        guard variances.count <= arguments.count else {
             return arguments.contains(where: { $0.freeVariables.contains(parameter) })
                 ? .refused
                 : .absent
@@ -998,7 +1076,8 @@ public struct TypeChecker {
                             in: argument,
                             positive: positive,
                             inductiveName: inductiveName,
-                            visiting: visiting
+                            visiting: visiting,
+                            mutualEstimates: mutualEstimates
                         )
                     )
                 case .contravariant:
@@ -1010,7 +1089,8 @@ public struct TypeChecker {
                             in: argument,
                             positive: !positive,
                             inductiveName: inductiveName,
-                            visiting: visiting
+                            visiting: visiting,
+                            mutualEstimates: mutualEstimates
                         )
                     )
                 case .invariant:

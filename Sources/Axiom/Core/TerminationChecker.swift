@@ -26,21 +26,177 @@ public struct TerminationChecker {
         }
 
         for (_, branch) in cases {
-            let binders = branchPatternBinders(branch)
             if containsBareRecursiveReference(in: branch, targets: cluster) {
                 throw TerminationError.recursionNotOnSmallerArgument(
                     name,
                     callArgument: name
                 )
             }
-            for arguments in callArgumentTerms(in: branch, targets: cluster) {
-                try validateStructuralDescent(
-                    arguments: arguments,
+            let binders = branchPatternBinders(branch)
+            let (_, opened) = peelAbstractions(branch)
+            try checkTerminatingBranch(
+                opened,
+                allowedBinders: binders,
+                scrutineeIndex: scrutineeIndex,
+                cluster: cluster,
+                definitionName: name
+            )
+        }
+    }
+
+    /// Walks a branch. A nested `match` on an already-allowed binder extends the binder set,
+    /// so `half (succ (succ m))` style structural nesting is accepted. Match on anything else
+    /// does not grow the measure.
+    private func checkTerminatingBranch(
+        _ term: Term,
+        allowedBinders: Set<String>,
+        scrutineeIndex: Int,
+        cluster: Set<String>,
+        definitionName: String
+    ) throws {
+        if containsBareRecursiveReference(in: term, targets: cluster) {
+            throw TerminationError.recursionNotOnSmallerArgument(
+                definitionName,
+                callArgument: definitionName
+            )
+        }
+        if let arguments = maximalCallArguments(in: term, targets: cluster) {
+            try validateStructuralDescent(
+                arguments: arguments,
+                scrutineeIndex: scrutineeIndex,
+                binders: allowedBinders,
+                definitionName: definitionName
+            )
+            for argument in arguments {
+                try checkTerminatingBranch(
+                    argument,
+                    allowedBinders: allowedBinders,
                     scrutineeIndex: scrutineeIndex,
-                    binders: binders,
-                    definitionName: name
+                    cluster: cluster,
+                    definitionName: definitionName
                 )
             }
+            return
+        }
+        switch term.kind {
+        case .match(let scrutinee, let motive, let cases):
+            try checkTerminatingBranch(
+                scrutinee,
+                allowedBinders: allowedBinders,
+                scrutineeIndex: scrutineeIndex,
+                cluster: cluster,
+                definitionName: definitionName
+            )
+            try checkTerminatingBranch(
+                motive,
+                allowedBinders: allowedBinders,
+                scrutineeIndex: scrutineeIndex,
+                cluster: cluster,
+                definitionName: definitionName
+            )
+            let nestedOnDescendant: Bool = {
+                if case .variable(let name) = scrutinee.kind {
+                    return allowedBinders.contains(name)
+                }
+                return false
+            }()
+            for (_, branch) in cases {
+                var binders = allowedBinders
+                if nestedOnDescendant {
+                    binders.formUnion(branchPatternBinders(branch))
+                }
+                let (_, opened) = peelAbstractions(branch)
+                try checkTerminatingBranch(
+                    opened,
+                    allowedBinders: binders,
+                    scrutineeIndex: scrutineeIndex,
+                    cluster: cluster,
+                    definitionName: definitionName
+                )
+            }
+
+        case .application(let function, let argument):
+            try checkTerminatingBranch(
+                function,
+                allowedBinders: allowedBinders,
+                scrutineeIndex: scrutineeIndex,
+                cluster: cluster,
+                definitionName: definitionName
+            )
+            try checkTerminatingBranch(
+                argument,
+                allowedBinders: allowedBinders,
+                scrutineeIndex: scrutineeIndex,
+                cluster: cluster,
+                definitionName: definitionName
+            )
+
+        case .abstraction(let hint, let paramType, let rawBody):
+            try checkTerminatingBranch(
+                paramType,
+                allowedBinders: allowedBinders,
+                scrutineeIndex: scrutineeIndex,
+                cluster: cluster,
+                definitionName: definitionName
+            )
+            try checkTerminatingBranch(
+                rawBody.instantiated(with: .variable(hint)),
+                allowedBinders: allowedBinders,
+                scrutineeIndex: scrutineeIndex,
+                cluster: cluster,
+                definitionName: definitionName
+            )
+
+        case .localLet(let hint, let declaredType, let value, let rawBody):
+            try checkTerminatingBranch(
+                declaredType,
+                allowedBinders: allowedBinders,
+                scrutineeIndex: scrutineeIndex,
+                cluster: cluster,
+                definitionName: definitionName
+            )
+            try checkTerminatingBranch(
+                value,
+                allowedBinders: allowedBinders,
+                scrutineeIndex: scrutineeIndex,
+                cluster: cluster,
+                definitionName: definitionName
+            )
+            try checkTerminatingBranch(
+                rawBody.instantiated(with: .variable(hint)),
+                allowedBinders: allowedBinders,
+                scrutineeIndex: scrutineeIndex,
+                cluster: cluster,
+                definitionName: definitionName
+            )
+
+        case .pi(let hint, let domain, let rawBody):
+            try checkTerminatingBranch(
+                domain,
+                allowedBinders: allowedBinders,
+                scrutineeIndex: scrutineeIndex,
+                cluster: cluster,
+                definitionName: definitionName
+            )
+            try checkTerminatingBranch(
+                rawBody.instantiated(with: .variable(hint)),
+                allowedBinders: allowedBinders,
+                scrutineeIndex: scrutineeIndex,
+                cluster: cluster,
+                definitionName: definitionName
+            )
+
+        case .inductive(_, let type), .constructor(_, _, let type):
+            try checkTerminatingBranch(
+                type,
+                allowedBinders: allowedBinders,
+                scrutineeIndex: scrutineeIndex,
+                cluster: cluster,
+                definitionName: definitionName
+            )
+
+        case .hole, .universe, .variable, .constant, .boundVariable, .prop:
+            break
         }
     }
 
