@@ -100,9 +100,12 @@ public struct Conversion {
         t1 == t2
     }
 
-    /// Contracts `λx. f x` to `f` wherever `x` is not free in `f`, including under binders.
+    /// Contracts `λx. f x` to `f` and `⟨π₀ p, π₁ p⟩` to `p`, including under binders.
     private func etaShort(_ term: Term) -> Term {
         if let reduct = term.etaReduct() {
+            return etaShort(reduct)
+        }
+        if let reduct = term.sigmaEtaReduct() {
             return etaShort(reduct)
         }
         switch term.kind {
@@ -116,6 +119,12 @@ public struct Conversion {
             let rebuilt = Term.rawAbstraction(hint: hint, type: etaShort(type), body: etaShort(body))
             if let reduct = rebuilt.etaReduct() { return etaShort(reduct) }
             return rebuilt
+        case .pair(let fst, let snd):
+            let rebuilt = Term.pair(fst: etaShort(fst), snd: etaShort(snd))
+            if let reduct = rebuilt.sigmaEtaReduct() { return etaShort(reduct) }
+            return rebuilt
+        case .projection(let projected, let index):
+            return .projection(etaShort(projected), index: index)
         case .localLet(let hint, let type, let value, let body):
             return .rawLocalLet(
                 hint: hint,
@@ -125,6 +134,8 @@ public struct Conversion {
             )
         case .pi(let hint, let type, let body):
             return .rawPi(hint: hint, type: etaShort(type), body: etaShort(body))
+        case .sigma(let hint, let type, let body):
+            return .rawSigma(hint: hint, type: etaShort(type), body: etaShort(body))
         case .inductive(let name, let type):
             return .inductive(name: name, type: etaShort(type))
         case .constructor(let name, let inductiveName, let type):

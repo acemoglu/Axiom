@@ -47,12 +47,35 @@ public enum ProximityMetric: Sendable {
             return 0.15 + 0.40 * domainScore + 0.45 * bodyScore
 
         case (
+            .sigma(_, let leftDomain, let leftBody),
+            .sigma(_, let rightDomain, let rightBody)
+        ):
+            let domainScore = proximity(leftDomain, rightDomain, depth: depth + 1)
+            let bodyScore = proximity(leftBody, rightBody, depth: depth + 1)
+            return 0.15 + 0.40 * domainScore + 0.45 * bodyScore
+
+        case (
             .abstraction(_, let leftType, let leftBody),
             .abstraction(_, let rightType, let rightBody)
         ):
             let typeScore = proximity(leftType, rightType, depth: depth + 1)
             let bodyScore = proximity(leftBody, rightBody, depth: depth + 1)
             return 0.15 + 0.35 * typeScore + 0.50 * bodyScore
+
+        case (
+            .pair(let leftFst, let leftSnd),
+            .pair(let rightFst, let rightSnd)
+        ):
+            let fstScore = proximity(leftFst, rightFst, depth: depth + 1)
+            let sndScore = proximity(leftSnd, rightSnd, depth: depth + 1)
+            return 0.15 + 0.425 * fstScore + 0.425 * sndScore
+
+        case (
+            .projection(let leftTerm, let leftIndex),
+            .projection(let rightTerm, let rightIndex)
+        ):
+            guard leftIndex == rightIndex else { return kindFamilyBonus(left.kind, right.kind) }
+            return 0.20 + 0.80 * proximity(leftTerm, rightTerm, depth: depth + 1)
 
         case (
             .application(let leftFn, let leftArg),
@@ -117,8 +140,8 @@ public enum ProximityMetric: Sendable {
     private static func kindFamilyBonus(_ left: Term.Kind, _ right: Term.Kind) -> Double {
         func family(_ kind: Term.Kind) -> Int {
             switch kind {
-            case .pi, .abstraction, .localLet: return 1
-            case .application: return 2
+            case .pi, .sigma, .abstraction, .localLet: return 1
+            case .application, .pair, .projection: return 2
             case .universe, .prop: return 3
             case .variable, .constant, .boundVariable: return 4
             case .hole: return 5

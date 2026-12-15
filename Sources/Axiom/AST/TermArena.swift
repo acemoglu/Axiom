@@ -100,10 +100,14 @@ final class TermArena: @unchecked Sendable {
             return [name]
         case .constant, .boundVariable, .hole, .universe, .prop:
             return []
-        case .pi(_, let type, let body), .abstraction(_, let type, let body):
+        case .pi(_, let type, let body), .sigma(_, let type, let body), .abstraction(_, let type, let body):
             return storage[Int(type)].freeVariables.union(storage[Int(body)].freeVariables)
         case .application(let function, let argument):
             return storage[Int(function)].freeVariables.union(storage[Int(argument)].freeVariables)
+        case .pair(let fst, let snd):
+            return storage[Int(fst)].freeVariables.union(storage[Int(snd)].freeVariables)
+        case .projection(let term, _):
+            return storage[Int(term)].freeVariables
         case .inductive(_, let type):
             return storage[Int(type)].freeVariables
         case .constructor(_, _, let type):
@@ -127,10 +131,14 @@ final class TermArena: @unchecked Sendable {
             return [name]
         case .variable, .constant, .boundVariable, .universe, .prop:
             return []
-        case .pi(_, let type, let body), .abstraction(_, let type, let body):
+        case .pi(_, let type, let body), .sigma(_, let type, let body), .abstraction(_, let type, let body):
             return storage[Int(type)].freeMetavariables.union(storage[Int(body)].freeMetavariables)
         case .application(let function, let argument):
             return storage[Int(function)].freeMetavariables.union(storage[Int(argument)].freeMetavariables)
+        case .pair(let fst, let snd):
+            return storage[Int(fst)].freeMetavariables.union(storage[Int(snd)].freeMetavariables)
+        case .projection(let term, _):
+            return storage[Int(term)].freeMetavariables
         case .inductive(_, let type):
             return storage[Int(type)].freeMetavariables
         case .constructor(_, _, let type):
@@ -152,10 +160,14 @@ final class TermArena: @unchecked Sendable {
         switch kind {
         case .variable, .constant, .boundVariable, .hole, .universe, .prop:
             return false
-        case .pi(_, let type, let body), .abstraction(_, let type, let body):
+        case .pi(_, let type, let body), .sigma(_, let type, let body), .abstraction(_, let type, let body):
             return storage[Int(type)].containsMatch || storage[Int(body)].containsMatch
         case .application(let function, let argument):
             return storage[Int(function)].containsMatch || storage[Int(argument)].containsMatch
+        case .pair(let fst, let snd):
+            return storage[Int(fst)].containsMatch || storage[Int(snd)].containsMatch
+        case .projection(let term, _):
+            return storage[Int(term)].containsMatch
         case .inductive(_, let type):
             return storage[Int(type)].containsMatch
         case .constructor(_, _, let type):
@@ -175,10 +187,14 @@ final class TermArena: @unchecked Sendable {
             return true
         case .variable, .constant, .hole, .universe, .prop:
             return false
-        case .pi(_, let type, let body), .abstraction(_, let type, let body):
+        case .pi(_, let type, let body), .sigma(_, let type, let body), .abstraction(_, let type, let body):
             return storage[Int(type)].hasBoundVariables || storage[Int(body)].hasBoundVariables
         case .application(let function, let argument):
             return storage[Int(function)].hasBoundVariables || storage[Int(argument)].hasBoundVariables
+        case .pair(let fst, let snd):
+            return storage[Int(fst)].hasBoundVariables || storage[Int(snd)].hasBoundVariables
+        case .projection(let term, _):
+            return storage[Int(term)].hasBoundVariables
         case .inductive(_, let type):
             return storage[Int(type)].hasBoundVariables
         case .constructor(_, _, let type):
@@ -200,13 +216,17 @@ final class TermArena: @unchecked Sendable {
             return index
         case .variable, .constant, .hole, .universe, .prop:
             return -1
-        case .pi(_, let type, let body), .abstraction(_, let type, let body):
+        case .pi(_, let type, let body), .sigma(_, let type, let body), .abstraction(_, let type, let body):
             let inType = storage[Int(type)].maxBoundIndex
             let inBody = storage[Int(body)].maxBoundIndex
             let shiftedBody = inBody >= 0 ? inBody + 1 : -1
             return max(inType, shiftedBody)
         case .application(let function, let argument):
             return max(storage[Int(function)].maxBoundIndex, storage[Int(argument)].maxBoundIndex)
+        case .pair(let fst, let snd):
+            return max(storage[Int(fst)].maxBoundIndex, storage[Int(snd)].maxBoundIndex)
+        case .projection(let term, _):
+            return storage[Int(term)].maxBoundIndex
         case .inductive(_, let type):
             return storage[Int(type)].maxBoundIndex
         case .constructor(_, _, let type):
@@ -251,7 +271,10 @@ enum TermKindStorage {
     case universe(UniverseLevel)
     case prop
     case pi(hint: String, type: Int32, body: Int32)
+    case sigma(hint: String, type: Int32, body: Int32)
     case abstraction(hint: String, type: Int32, body: Int32)
+    case pair(fst: Int32, snd: Int32)
+    case projection(term: Int32, index: Int)
     case application(function: Int32, argument: Int32)
     case inductive(name: String, type: Int32)
     case constructor(name: String, inductiveName: String, type: Int32)
@@ -274,8 +297,14 @@ enum TermKindStorage {
             self = .prop
         case .pi(let hint, let type, let body):
             self = .pi(hint: hint, type: type.internID, body: body.internID)
+        case .sigma(let hint, let type, let body):
+            self = .sigma(hint: hint, type: type.internID, body: body.internID)
         case .abstraction(let hint, let type, let body):
             self = .abstraction(hint: hint, type: type.internID, body: body.internID)
+        case .pair(let fst, let snd):
+            self = .pair(fst: fst.internID, snd: snd.internID)
+        case .projection(let term, let index):
+            self = .projection(term: term.internID, index: index)
         case .application(let function, let argument):
             self = .application(function: function.internID, argument: argument.internID)
         case .inductive(let name, let type):
@@ -314,8 +343,14 @@ enum TermKindStorage {
             return .prop
         case .pi(let hint, let type, let body):
             return .pi(hint: hint, type: Term(internID: type), body: Term(internID: body))
+        case .sigma(let hint, let type, let body):
+            return .sigma(hint: hint, type: Term(internID: type), body: Term(internID: body))
         case .abstraction(let hint, let type, let body):
             return .abstraction(hint: hint, type: Term(internID: type), body: Term(internID: body))
+        case .pair(let fst, let snd):
+            return .pair(fst: Term(internID: fst), snd: Term(internID: snd))
+        case .projection(let term, let index):
+            return .projection(term: Term(internID: term), index: index)
         case .application(let function, let argument):
             return .application(function: Term(internID: function), argument: Term(internID: argument))
         case .inductive(let name, let type):
@@ -374,8 +409,14 @@ extension TermKindStorage {
             return true
         case (.pi(_, let lt, let lb), .pi(_, let rt, let rb)):
             return lt == rt && lb == rb
+        case (.sigma(_, let lt, let lb), .sigma(_, let rt, let rb)):
+            return lt == rt && lb == rb
         case (.abstraction(_, let lt, let lb), .abstraction(_, let rt, let rb)):
             return lt == rt && lb == rb
+        case (.pair(let lf, let ls), .pair(let rf, let rs)):
+            return lf == rf && ls == rs
+        case (.projection(let lt, let li), .projection(let rt, let ri)):
+            return lt == rt && li == ri
         case (.application(let lf, let la), .application(let rf, let ra)):
             return lf == rf && la == ra
         case (.inductive(let ln, let lt), .inductive(let rn, let rt)):
@@ -421,10 +462,22 @@ extension TermKindStorage {
             hasher.combine(3)
             hasher.combine(type)
             hasher.combine(body)
+        case .sigma(_, let type, let body):
+            hasher.combine(13)
+            hasher.combine(type)
+            hasher.combine(body)
         case .abstraction(_, let type, let body):
             hasher.combine(4)
             hasher.combine(type)
             hasher.combine(body)
+        case .pair(let fst, let snd):
+            hasher.combine(14)
+            hasher.combine(fst)
+            hasher.combine(snd)
+        case .projection(let term, let index):
+            hasher.combine(15)
+            hasher.combine(term)
+            hasher.combine(index)
         case .application(let function, let argument):
             hasher.combine(5)
             hasher.combine(function)

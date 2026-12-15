@@ -170,7 +170,7 @@ public struct TerminationChecker {
                 definitionName: definitionName
             )
 
-        case .pi(let hint, let domain, let rawBody):
+        case .pi(let hint, let domain, let rawBody), .sigma(let hint, let domain, let rawBody):
             try checkTerminatingBranch(
                 domain,
                 allowedBinders: allowedBinders,
@@ -180,6 +180,31 @@ public struct TerminationChecker {
             )
             try checkTerminatingBranch(
                 rawBody.instantiated(with: .variable(hint)),
+                allowedBinders: allowedBinders,
+                scrutineeIndex: scrutineeIndex,
+                cluster: cluster,
+                definitionName: definitionName
+            )
+
+        case .pair(let fst, let snd):
+            try checkTerminatingBranch(
+                fst,
+                allowedBinders: allowedBinders,
+                scrutineeIndex: scrutineeIndex,
+                cluster: cluster,
+                definitionName: definitionName
+            )
+            try checkTerminatingBranch(
+                snd,
+                allowedBinders: allowedBinders,
+                scrutineeIndex: scrutineeIndex,
+                cluster: cluster,
+                definitionName: definitionName
+            )
+
+        case .projection(let projected, _):
+            try checkTerminatingBranch(
+                projected,
                 allowedBinders: allowedBinders,
                 scrutineeIndex: scrutineeIndex,
                 cluster: cluster,
@@ -313,9 +338,14 @@ public struct TerminationChecker {
             for branch in cases.values {
                 collectCalleeNames(in: branch, among: names, into: &callees)
             }
-        case .pi(_, let domain, let body):
+        case .pi(_, let domain, let body), .sigma(_, let domain, let body):
             collectCalleeNames(in: domain, among: names, into: &callees)
             collectCalleeNames(in: body, among: names, into: &callees)
+        case .pair(let fst, let snd):
+            collectCalleeNames(in: fst, among: names, into: &callees)
+            collectCalleeNames(in: snd, among: names, into: &callees)
+        case .projection(let projected, _):
+            collectCalleeNames(in: projected, among: names, into: &callees)
         case .inductive(_, let type), .constructor(_, _, let type):
             collectCalleeNames(in: type, among: names, into: &callees)
         case .hole, .universe, .variable, .constant, .boundVariable, .prop:
@@ -425,8 +455,12 @@ public struct TerminationChecker {
         case .match(let scrutinee, _, let cases):
             return containsCall(to: targets, in: scrutinee)
                 || cases.values.contains { containsCall(to: targets, in: $0) }
-        case .pi(_, let domain, let body):
+        case .pi(_, let domain, let body), .sigma(_, let domain, let body):
             return containsCall(to: targets, in: domain) || containsCall(to: targets, in: body)
+        case .pair(let fst, let snd):
+            return containsCall(to: targets, in: fst) || containsCall(to: targets, in: snd)
+        case .projection(let projected, _):
+            return containsCall(to: targets, in: projected)
         case .inductive(_, let type), .constructor(_, _, let type):
             return containsCall(to: targets, in: type)
         case .hole, .universe, .boundVariable, .prop:
@@ -453,9 +487,14 @@ public struct TerminationChecker {
         case .match(let scrutinee, _, let cases):
             return containsBareRecursiveReference(in: scrutinee, targets: targets)
                 || cases.values.contains { containsBareRecursiveReference(in: $0, targets: targets) }
-        case .pi(_, let domain, let body):
+        case .pi(_, let domain, let body), .sigma(_, let domain, let body):
             return containsBareRecursiveReference(in: domain, targets: targets)
                 || containsBareRecursiveReference(in: body, targets: targets)
+        case .pair(let fst, let snd):
+            return containsBareRecursiveReference(in: fst, targets: targets)
+                || containsBareRecursiveReference(in: snd, targets: targets)
+        case .projection(let projected, _):
+            return containsBareRecursiveReference(in: projected, targets: targets)
         case .inductive(_, let type), .constructor(_, _, let type):
             return containsBareRecursiveReference(in: type, targets: targets)
         case .hole, .universe, .boundVariable, .prop:
@@ -501,9 +540,14 @@ public struct TerminationChecker {
         case .application(let function, let argument):
             collectCallSites(function, targets: targets, into: &sites)
             collectCallSites(argument, targets: targets, into: &sites)
-        case .pi(let hint, let domain, let rawBody):
+        case .pi(let hint, let domain, let rawBody), .sigma(let hint, let domain, let rawBody):
             collectCallSites(domain, targets: targets, into: &sites)
             collectCallSites(rawBody.instantiated(with: .variable(hint)), targets: targets, into: &sites)
+        case .pair(let fst, let snd):
+            collectCallSites(fst, targets: targets, into: &sites)
+            collectCallSites(snd, targets: targets, into: &sites)
+        case .projection(let projected, _):
+            collectCallSites(projected, targets: targets, into: &sites)
         case .localLet(let hint, let declaredType, let value, let rawBody):
             collectCallSites(declaredType, targets: targets, into: &sites)
             collectCallSites(value, targets: targets, into: &sites)

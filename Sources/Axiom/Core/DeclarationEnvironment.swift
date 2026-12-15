@@ -396,12 +396,17 @@ public struct DeclarationEnvironment: Equatable, Sendable {
             }
         case .boundVariable, .hole, .universe, .prop:
             return
-        case .pi(_, let domain, let body), .abstraction(_, let domain, let body):
+        case .pi(_, let domain, let body), .sigma(_, let domain, let body), .abstraction(_, let domain, let body):
             referencedFamilies(in: domain, unfolding: unfolding, visiting: &visiting, found: &found)
             referencedFamilies(in: body, unfolding: unfolding, visiting: &visiting, found: &found)
         case .application(let function, let argument):
             referencedFamilies(in: function, unfolding: unfolding, visiting: &visiting, found: &found)
             referencedFamilies(in: argument, unfolding: unfolding, visiting: &visiting, found: &found)
+        case .pair(let fst, let snd):
+            referencedFamilies(in: fst, unfolding: unfolding, visiting: &visiting, found: &found)
+            referencedFamilies(in: snd, unfolding: unfolding, visiting: &visiting, found: &found)
+        case .projection(let term, _):
+            referencedFamilies(in: term, unfolding: unfolding, visiting: &visiting, found: &found)
         case .localLet(_, let declaredType, let value, let body):
             referencedFamilies(in: declaredType, unfolding: unfolding, visiting: &visiting, found: &found)
             referencedFamilies(in: value, unfolding: unfolding, visiting: &visiting, found: &found)

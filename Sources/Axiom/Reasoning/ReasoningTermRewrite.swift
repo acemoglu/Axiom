@@ -23,11 +23,30 @@ enum ReasoningTermRewrite {
                 body: substitutingHole(body, name: name, with: replacement)
             )
 
+        case .sigma(let hint, let type, let body):
+            return .rawSigma(
+                hint: hint,
+                type: substitutingHole(type, name: name, with: replacement),
+                body: substitutingHole(body, name: name, with: replacement)
+            )
+
         case .abstraction(let hint, let type, let body):
             return .rawAbstraction(
                 hint: hint,
                 type: substitutingHole(type, name: name, with: replacement),
                 body: substitutingHole(body, name: name, with: replacement)
+            )
+
+        case .pair(let fst, let snd):
+            return .pair(
+                fst: substitutingHole(fst, name: name, with: replacement),
+                snd: substitutingHole(snd, name: name, with: replacement)
+            )
+
+        case .projection(let term, let index):
+            return .projection(
+                substitutingHole(term, name: name, with: replacement),
+                index: index
             )
 
         case .localLet(let hint, let type, let value, let body):

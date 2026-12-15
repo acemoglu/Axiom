@@ -79,7 +79,7 @@ public struct PositivityChecker {
                 throw PositivityError.negativeOccurrence(inductive: inductiveName, in: argument)
             }
 
-        case .abstraction, .localLet, .match:
+        case .abstraction, .localLet, .match, .sigma, .pair, .projection:
             throw PositivityError.negativeOccurrence(inductive: inductiveName, in: type)
 
         case .constant, .hole, .universe, .boundVariable, .prop:
@@ -100,6 +100,7 @@ public struct PositivityChecker {
         case .application(let function, let argument):
             return occurs(inductiveName, in: function) || occurs(inductiveName, in: argument)
         case .pi(_, let domain, let body),
+             .sigma(_, let domain, let body),
              .abstraction(_, let domain, let body):
             // Never opened: a bound variable can never itself be `inductiveName` (a
             // literal string comparison against `.variable`), and this check doesn't
@@ -107,6 +108,10 @@ public struct PositivityChecker {
             // both correct and avoids any risk of a local binder's display hint
             // coincidentally colliding with the inductive's own name.
             return occurs(inductiveName, in: domain) || occurs(inductiveName, in: body)
+        case .pair(let fst, let snd):
+            return occurs(inductiveName, in: fst) || occurs(inductiveName, in: snd)
+        case .projection(let term, _):
+            return occurs(inductiveName, in: term)
         case .localLet(_, let declaredType, let value, let body):
             return occurs(inductiveName, in: declaredType)
                 || occurs(inductiveName, in: value)
@@ -167,9 +172,15 @@ public struct PositivityChecker {
         case .variable, .constant, .boundVariable, .universe, .prop:
             return
         case .pi(_, let domain, let body),
+             .sigma(_, let domain, let body),
              .abstraction(_, let domain, let body):
             try rejectForeignHoles(domain, inductiveName: inductiveName)
             try rejectForeignHoles(body, inductiveName: inductiveName)
+        case .pair(let fst, let snd):
+            try rejectForeignHoles(fst, inductiveName: inductiveName)
+            try rejectForeignHoles(snd, inductiveName: inductiveName)
+        case .projection(let term, _):
+            try rejectForeignHoles(term, inductiveName: inductiveName)
         case .localLet(_, let declaredType, let value, let body):
             try rejectForeignHoles(declaredType, inductiveName: inductiveName)
             try rejectForeignHoles(value, inductiveName: inductiveName)

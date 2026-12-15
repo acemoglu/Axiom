@@ -143,8 +143,17 @@ public struct Term: Equatable, Hashable, Sendable {
         /// binder's own variable inside it are ``boundVariable(0)`` (relative to `body`).
         case pi(hint: String, type: Term, body: Term)
 
+        /// *Σ(x:A). B* — dependent pair type. Same de Bruijn convention as ``pi``.
+        case sigma(hint: String, type: Term, body: Term)
+
         /// *λx:A. t* — introduction for Π. Same de Bruijn convention as ``pi``.
         case abstraction(hint: String, type: Term, body: Term)
+
+        /// *⟨a, b⟩* — introduction for Σ. Typed against an expected `Σ` in the checker.
+        case pair(fst: Term, snd: Term)
+
+        /// *πᵢ(t)* — elimination for Σ. `index` is `0` (first) or `1` (second).
+        case projection(term: Term, index: Int)
 
         /// *t u* — elimination for Π.
         case application(function: Term, argument: Term)
@@ -221,6 +230,21 @@ extension Term {
         rawPi(hint: param, type: type, body: body.abstracting(param))
     }
 
+    /// Builds *Σ(param:type). body*. Same naming convention as ``pi(param:type:body:)``.
+    public static func sigma(param: String, type: Term, body: Term) -> Term {
+        rawSigma(hint: param, type: type, body: body.abstracting(param))
+    }
+
+    /// Builds *⟨fst, snd⟩*.
+    public static func pair(fst: Term, snd: Term) -> Term {
+        TermPool.shared.intern(.pair(fst: fst, snd: snd))
+    }
+
+    /// Builds *πᵢ(term)* for `index` in `{0,1}`.
+    public static func projection(_ term: Term, index: Int) -> Term {
+        TermPool.shared.intern(.projection(term: term, index: index))
+    }
+
     /// Builds *λ(param:type). body*. See ``pi(param:type:body:)`` for the naming convention.
     public static func abstraction(param: String, type: Term, body: Term) -> Term {
         if body.freeVariables.contains(param) {
@@ -294,6 +318,10 @@ extension Term {
         TermArena.shared.intern(TermKindStorage.pi(hint: hint, type: type.internID, body: body.internID))
     }
 
+    static func rawSigma(hint: String, type: Term, body: Term) -> Term {
+        TermArena.shared.intern(TermKindStorage.sigma(hint: hint, type: type.internID, body: body.internID))
+    }
+
     static func rawAbstraction(hint: String, type: Term, body: Term) -> Term {
         TermArena.shared.intern(TermKindStorage.abstraction(hint: hint, type: type.internID, body: body.internID))
     }
@@ -346,11 +374,27 @@ extension Term {
                 type: Term.child(type).shifted(by: amount, cutoff: cutoff).internID,
                 body: Term.child(body).shifted(by: amount, cutoff: cutoff + 1).internID
             ))
+        case .sigma(let hint, let type, let body):
+            return TermArena.shared.intern(TermKindStorage.sigma(
+                hint: hint,
+                type: Term.child(type).shifted(by: amount, cutoff: cutoff).internID,
+                body: Term.child(body).shifted(by: amount, cutoff: cutoff + 1).internID
+            ))
         case .abstraction(let hint, let type, let body):
             return TermArena.shared.intern(TermKindStorage.abstraction(
                 hint: hint,
                 type: Term.child(type).shifted(by: amount, cutoff: cutoff).internID,
                 body: Term.child(body).shifted(by: amount, cutoff: cutoff + 1).internID
+            ))
+        case .pair(let fst, let snd):
+            return TermArena.shared.intern(TermKindStorage.pair(
+                fst: Term.child(fst).shifted(by: amount, cutoff: cutoff).internID,
+                snd: Term.child(snd).shifted(by: amount, cutoff: cutoff).internID
+            ))
+        case .projection(let term, let index):
+            return TermArena.shared.intern(TermKindStorage.projection(
+                term: Term.child(term).shifted(by: amount, cutoff: cutoff).internID,
+                index: index
             ))
         case .localLet(let hint, let type, let value, let body):
             return TermArena.shared.intern(TermKindStorage.localLet(
@@ -401,12 +445,25 @@ extension Term {
                 type: type.abstracting(name, depth: depth),
                 body: body.abstracting(name, depth: depth + 1)
             )
+        case .sigma(let hint, let type, let body):
+            return .rawSigma(
+                hint: hint,
+                type: type.abstracting(name, depth: depth),
+                body: body.abstracting(name, depth: depth + 1)
+            )
         case .abstraction(let hint, let type, let body):
             return .rawAbstraction(
                 hint: hint,
                 type: type.abstracting(name, depth: depth),
                 body: body.abstracting(name, depth: depth + 1)
             )
+        case .pair(let fst, let snd):
+            return .pair(
+                fst: fst.abstracting(name, depth: depth),
+                snd: snd.abstracting(name, depth: depth)
+            )
+        case .projection(let term, let index):
+            return .projection(term.abstracting(name, depth: depth), index: index)
         case .localLet(let hint, let type, let value, let body):
             return .rawLocalLet(
                 hint: hint,
@@ -456,11 +513,27 @@ extension Term {
                 type: Term.child(type).substitutingBoundVariable(target, with: replacement).internID,
                 body: Term.child(body).substitutingBoundVariable(target + 1, with: replacement).internID
             ))
+        case .sigma(let hint, let type, let body):
+            return TermArena.shared.intern(TermKindStorage.sigma(
+                hint: hint,
+                type: Term.child(type).substitutingBoundVariable(target, with: replacement).internID,
+                body: Term.child(body).substitutingBoundVariable(target + 1, with: replacement).internID
+            ))
         case .abstraction(let hint, let type, let body):
             return TermArena.shared.intern(TermKindStorage.abstraction(
                 hint: hint,
                 type: Term.child(type).substitutingBoundVariable(target, with: replacement).internID,
                 body: Term.child(body).substitutingBoundVariable(target + 1, with: replacement).internID
+            ))
+        case .pair(let fst, let snd):
+            return TermArena.shared.intern(TermKindStorage.pair(
+                fst: Term.child(fst).substitutingBoundVariable(target, with: replacement).internID,
+                snd: Term.child(snd).substitutingBoundVariable(target, with: replacement).internID
+            ))
+        case .projection(let term, let index):
+            return TermArena.shared.intern(TermKindStorage.projection(
+                term: Term.child(term).substitutingBoundVariable(target, with: replacement).internID,
+                index: index
             ))
         case .localLet(let hint, let type, let value, let body):
             return TermArena.shared.intern(TermKindStorage.localLet(
@@ -502,6 +575,16 @@ extension Term {
         return function.shifted(by: -1, cutoff: 1)
     }
 
+    /// `⟨π₀(p), π₁(p)⟩` contracts to `p`.
+    func sigmaEtaReduct() -> Term? {
+        guard case .pair(let fst, let snd) = kind,
+              case .projection(let left, let leftIndex) = fst.kind, leftIndex == 0,
+              case .projection(let right, let rightIndex) = snd.kind, rightIndex == 1,
+              left == right
+        else { return nil }
+        return left
+    }
+
     private func mentionsBoundVariable(_ index: Int) -> Bool {
         switch kind {
         case .boundVariable(let bound):
@@ -510,7 +593,11 @@ extension Term {
             return false
         case .application(let function, let argument):
             return function.mentionsBoundVariable(index) || argument.mentionsBoundVariable(index)
-        case .pi(_, let type, let body), .abstraction(_, let type, let body):
+        case .pair(let fst, let snd):
+            return fst.mentionsBoundVariable(index) || snd.mentionsBoundVariable(index)
+        case .projection(let term, _):
+            return term.mentionsBoundVariable(index)
+        case .pi(_, let type, let body), .sigma(_, let type, let body), .abstraction(_, let type, let body):
             return type.mentionsBoundVariable(index) || body.mentionsBoundVariable(index + 1)
         case .localLet(_, let type, let value, let body):
             return type.mentionsBoundVariable(index)
@@ -574,12 +661,28 @@ extension Term {
                 body: body.substituting(name: name, with: replacement)
             )
 
+        case .sigma(let hint, let type, let body):
+            return .rawSigma(
+                hint: hint,
+                type: type.substituting(name: name, with: replacement),
+                body: body.substituting(name: name, with: replacement)
+            )
+
         case .abstraction(let hint, let type, let body):
             return .rawAbstraction(
                 hint: hint,
                 type: type.substituting(name: name, with: replacement),
                 body: body.substituting(name: name, with: replacement)
             )
+
+        case .pair(let fst, let snd):
+            return .pair(
+                fst: fst.substituting(name: name, with: replacement),
+                snd: snd.substituting(name: name, with: replacement)
+            )
+
+        case .projection(let term, let index):
+            return .projection(term.substituting(name: name, with: replacement), index: index)
 
         case .localLet(let hint, let type, let value, let body):
             return .rawLocalLet(
@@ -633,12 +736,25 @@ extension Term {
                 type: type.substitutingLevels(substitution),
                 body: body.substitutingLevels(substitution)
             )
+        case .sigma(let hint, let type, let body):
+            return .rawSigma(
+                hint: hint,
+                type: type.substitutingLevels(substitution),
+                body: body.substitutingLevels(substitution)
+            )
         case .abstraction(let hint, let type, let body):
             return .rawAbstraction(
                 hint: hint,
                 type: type.substitutingLevels(substitution),
                 body: body.substitutingLevels(substitution)
             )
+        case .pair(let fst, let snd):
+            return .pair(
+                fst: fst.substitutingLevels(substitution),
+                snd: snd.substitutingLevels(substitution)
+            )
+        case .projection(let term, let index):
+            return .projection(term.substitutingLevels(substitution), index: index)
         case .localLet(let hint, let type, let value, let body):
             return .rawLocalLet(
                 hint: hint,
@@ -694,12 +810,39 @@ extension Term {
                 body: try body.reduced(budget: &budget, unfolding: unfolding)
             )
 
+        case .sigma(let hint, let type, let body):
+            return .rawSigma(
+                hint: hint,
+                type: try type.reduced(budget: &budget, unfolding: unfolding),
+                body: try body.reduced(budget: &budget, unfolding: unfolding)
+            )
+
         case .abstraction(let hint, let type, let body):
             return .rawAbstraction(
                 hint: hint,
                 type: try type.reduced(budget: &budget, unfolding: unfolding),
                 body: try body.reduced(budget: &budget, unfolding: unfolding)
             )
+
+        case .pair(let fst, let snd):
+            return .pair(
+                fst: try fst.reduced(budget: &budget, unfolding: unfolding),
+                snd: try snd.reduced(budget: &budget, unfolding: unfolding)
+            )
+
+        case .projection(let term, let index):
+            let reducedTerm = try term.reduced(budget: &budget, unfolding: unfolding)
+            if case .pair(let fst, let snd) = reducedTerm.kind {
+                switch index {
+                case 0:
+                    return try fst.reduced(budget: &budget, unfolding: unfolding)
+                case 1:
+                    return try snd.reduced(budget: &budget, unfolding: unfolding)
+                default:
+                    break
+                }
+            }
+            return .projection(reducedTerm, index: index)
 
         case .localLet(_, _, let value, let body):
             let reducedValue = try value.reduced(budget: &budget, unfolding: unfolding)

@@ -54,7 +54,7 @@ public struct UniverseChecker {
         inductiveLevel: UniverseLevel
     ) throws {
         switch type.kind {
-        case .pi(_, let domain, let body):
+        case .pi(_, let domain, let body), .sigma(_, let domain, let body):
             if universeLevel(of: domain) == inductiveLevel {
                 throw UniversePolicyError.impredicativeQuantification(
                     inductive: inductiveName,
@@ -81,6 +81,25 @@ public struct UniverseChecker {
             )
             try checkNoImpredicativeQuantification(
                 body,
+                inductiveName: inductiveName,
+                inductiveLevel: inductiveLevel
+            )
+
+        case .pair(let fst, let snd):
+            try checkNoImpredicativeQuantification(
+                fst,
+                inductiveName: inductiveName,
+                inductiveLevel: inductiveLevel
+            )
+            try checkNoImpredicativeQuantification(
+                snd,
+                inductiveName: inductiveName,
+                inductiveLevel: inductiveLevel
+            )
+
+        case .projection(let term, _):
+            try checkNoImpredicativeQuantification(
+                term,
                 inductiveName: inductiveName,
                 inductiveLevel: inductiveLevel
             )

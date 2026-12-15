@@ -62,6 +62,12 @@ public enum TypeError: Error, Equatable, Sendable {
 
     /// A polymorphic declaration was applied to the wrong number of universe arguments.
     case universeArgumentMismatch(name: String, expected: Int, actual: Int)
+
+    /// Projection or pair elimination expected a Σ type.
+    case notASigma(Term, Term)
+
+    /// A pair was used without an expected Σ type to check against.
+    case cannotInferPair(Term)
 }
 
 /// Where the single parameter of an inductive occurs in a constructor.
@@ -110,6 +116,14 @@ public struct TypeChecker {
     private let comparisonConversion = Conversion(strategy: .normalForm)
     private var comparisonNormalizationCache: [Int32: Term] = [:]
 
+    /// Ambient locals for the active `typeCheck` frame — used by typed convertibility
+    /// (Π-η expansion and proof irrelevance) when structural equality fails.
+    private var typingEnvironment: [String: Term] = [:]
+
+    /// Re-entrancy guard: typed fallback may `typeCheck` either side, which must not
+    /// re-enter the same fallback and loop.
+    private var typedConvertibilityDepth = 0
+
     public init(
         declarations: DeclarationEnvironment = DeclarationEnvironment(),
         conversion: Conversion = Conversion(strategy: .weakHeadNormalForm)
@@ -124,6 +138,16 @@ public struct TypeChecker {
         environment: [String: Term] = [:]
     ) throws -> Term {
         try typeCheck(term: term, environment: environment, expectedType: nil)
+    }
+
+    /// Checks *Γ ⊢ t : T* against an expected type (needed for ``Term/Kind/pair`` and
+    /// guided λ checking).
+    public mutating func check(
+        _ term: Term,
+        against expectedType: Term,
+        environment: [String: Term] = [:]
+    ) throws -> Term {
+        try typeCheck(term: term, environment: environment, expectedType: expectedType)
     }
 
     /// Memoizes pure inference (`expectedType == nil`) for context-independent terms
@@ -149,6 +173,9 @@ public struct TypeChecker {
         environment: [String: Term],
         expectedType: Term?
     ) throws -> Term {
+        let previousEnvironment = typingEnvironment
+        typingEnvironment = environment
+        defer { typingEnvironment = previousEnvironment }
         switch term.kind {
         case .variable(let name):
             if let localType = environment[name] {
@@ -207,6 +234,64 @@ public struct TypeChecker {
             }
             let i = try expectUniverseLevel(of: domain, inferredType: domainType)
             return .universe(UniverseLevel.join(i, j))
+
+        case .sigma(let param, let domain, let rawCodomain):
+            var usedNames = Set(environment.keys)
+            let name = freshenBinderHint(param, used: &usedNames)
+            let codomain = rawCodomain.instantiated(with: .variable(name))
+            let domainType = try typeCheck(term: domain, environment: environment)
+            try expectDomainSort(of: domain, inferredType: domainType)
+            var extended = environment
+            extended[name] = domain
+            let codomainType = try typeCheck(term: codomain, environment: extended)
+            if case .prop = codomainType.kind {
+                return .prop
+            }
+            let j = try expectUniverseLevel(of: codomain, inferredType: codomainType)
+            if case .prop = domainType.kind {
+                return .universe(j)
+            }
+            let i = try expectUniverseLevel(of: domain, inferredType: domainType)
+            return .universe(UniverseLevel.join(i, j))
+
+        case .pair(let fst, let snd):
+            guard let expected = expectedType else {
+                throw TypeError.cannotInferPair(term)
+            }
+            let normalizedExpected = try normalizeForChecking(expected)
+            guard case .sigma(_, let domain, let rawCodomain) = normalizedExpected.kind else {
+                throw TypeError.notASigma(term, normalizedExpected)
+            }
+            let fstType = try typeCheck(term: fst, environment: environment, expectedType: domain)
+            try ensureSubtype(expected: domain, actual: fstType)
+            let sndExpected = rawCodomain.instantiated(with: fst)
+            let sndType = try typeCheck(term: snd, environment: environment, expectedType: sndExpected)
+            try ensureSubtype(expected: sndExpected, actual: sndType)
+            return normalizedExpected
+
+        case .projection(let projected, let index):
+            guard index == 0 || index == 1 else {
+                throw TypeError.notASigma(term, .hole("<projection-index>"))
+            }
+            let projectedType = try typeCheck(term: projected, environment: environment, expectedType: nil)
+            let normalizedProjectedType = try normalizeForChecking(projectedType)
+            guard case .sigma(_, let domain, let rawCodomain) = normalizedProjectedType.kind else {
+                throw TypeError.notASigma(term, normalizedProjectedType)
+            }
+            let sigmaSort = try typeCheck(term: normalizedProjectedType, environment: environment)
+            let resultType: Term
+            if index == 0 {
+                resultType = domain
+            } else {
+                resultType = rawCodomain.instantiated(with: .projection(projected, index: 0))
+            }
+            if case .prop = sigmaSort.kind {
+                let componentSort = try typeCheck(term: resultType, environment: environment)
+                guard case .prop = componentSort.kind else {
+                    throw TypeError.largeElimination(inductive: "Sigma", motive: resultType)
+                }
+            }
+            return resultType
 
         case .abstraction(let param, let paramType, let rawBody):
             if expectedType == nil {
@@ -506,11 +591,30 @@ public struct TypeChecker {
                 body: instantiateHoles(in: body, visited: &visited)
             )
 
+        case .sigma(let hint, let type, let body):
+            return .rawSigma(
+                hint: hint,
+                type: instantiateHoles(in: type, visited: &visited),
+                body: instantiateHoles(in: body, visited: &visited)
+            )
+
         case .abstraction(let hint, let type, let body):
             return .rawAbstraction(
                 hint: hint,
                 type: instantiateHoles(in: type, visited: &visited),
                 body: instantiateHoles(in: body, visited: &visited)
+            )
+
+        case .pair(let fst, let snd):
+            return .pair(
+                fst: instantiateHoles(in: fst, visited: &visited),
+                snd: instantiateHoles(in: snd, visited: &visited)
+            )
+
+        case .projection(let projected, let index):
+            return .projection(
+                instantiateHoles(in: projected, visited: &visited),
+                index: index
             )
 
         case .localLet(let hint, let type, let value, let body):
@@ -598,11 +702,27 @@ public struct TypeChecker {
                 type: openDeBruijn(type, binderCount: binderCount, hints: hints, offset: offset),
                 body: openDeBruijn(body, binderCount: binderCount, hints: hints, offset: offset + 1)
             )
+        case .sigma(let hint, let type, let body):
+            return .rawSigma(
+                hint: hint,
+                type: openDeBruijn(type, binderCount: binderCount, hints: hints, offset: offset),
+                body: openDeBruijn(body, binderCount: binderCount, hints: hints, offset: offset + 1)
+            )
         case .abstraction(let hint, let type, let body):
             return .rawAbstraction(
                 hint: hint,
                 type: openDeBruijn(type, binderCount: binderCount, hints: hints, offset: offset),
                 body: openDeBruijn(body, binderCount: binderCount, hints: hints, offset: offset + 1)
+            )
+        case .pair(let fst, let snd):
+            return .pair(
+                fst: openDeBruijn(fst, binderCount: binderCount, hints: hints, offset: offset),
+                snd: openDeBruijn(snd, binderCount: binderCount, hints: hints, offset: offset)
+            )
+        case .projection(let projected, let index):
+            return .projection(
+                openDeBruijn(projected, binderCount: binderCount, hints: hints, offset: offset),
+                index: index
             )
         case .localLet(let hint, let type, let value, let body):
             return .rawLocalLet(
@@ -734,6 +854,12 @@ public struct TypeChecker {
             guard domainAccepted else { return false }
             return try cumulativelySubsumes(subtype: body, supertype: expectedBody)
         }
+        if case .sigma(_, let domain, let body) = lower.kind,
+           case .sigma(_, let expectedDomain, let expectedBody) = upper.kind {
+            let domainAccepted = try cumulativelySubsumes(subtype: domain, supertype: expectedDomain)
+            guard domainAccepted else { return false }
+            return try cumulativelySubsumes(subtype: body, supertype: expectedBody)
+        }
         return try singleParameterSubsumes(lower, upper)
     }
 
@@ -776,7 +902,34 @@ public struct TypeChecker {
         if left == right { return true }
         let normalizedLeft = try normalizedForComparison(left)
         let normalizedRight = try normalizedForComparison(right)
-        return conversion.areDefinitionallyEqualAssumingNormalized(normalizedLeft, normalizedRight)
+        if conversion.areDefinitionallyEqualAssumingNormalized(normalizedLeft, normalizedRight) {
+            return true
+        }
+        return try typedConvertibilityFallback(normalizedLeft, normalizedRight)
+    }
+
+    /// Typed convertibility at an explicit type: proof irrelevance in `Prop` and Π-η expansion.
+    public mutating func areConvertible(
+        _ left: Term,
+        _ right: Term,
+        at type: Term,
+        environment: [String: Term] = [:]
+    ) throws -> Bool {
+        let previousEnvironment = typingEnvironment
+        typingEnvironment = environment
+        defer { typingEnvironment = previousEnvironment }
+        if left == right { return true }
+        let normalizedLeft = try normalizedForComparison(left)
+        let normalizedRight = try normalizedForComparison(right)
+        if conversion.areDefinitionallyEqualAssumingNormalized(normalizedLeft, normalizedRight) {
+            return true
+        }
+        return try areConvertibleTyped(
+            normalizedLeft,
+            normalizedRight,
+            at: type,
+            environment: environment
+        )
     }
 
     private func closedInductiveApplication(_ term: Term) -> (name: String, arguments: [Term])? {
@@ -993,6 +1146,29 @@ public struct TypeChecker {
                 mutualEstimates: mutualEstimates
             )
             return merge(domainUse, bodyUse)
+        case .sigma(let hint, let domain, let body):
+            let domainUse = scanning(
+                parameter,
+                parameters: parameters,
+                in: domain,
+                positive: positive,
+                inductiveName: inductiveName,
+                visiting: visiting,
+                mutualEstimates: mutualEstimates
+            )
+            var used = term.freeVariables
+            used.insert(parameter)
+            let name = freshBinder(hint, used: &used)
+            let bodyUse = scanning(
+                parameter,
+                parameters: parameters,
+                in: body.instantiated(with: .variable(name)),
+                positive: positive,
+                inductiveName: inductiveName,
+                visiting: visiting,
+                mutualEstimates: mutualEstimates
+            )
+            return merge(domainUse, bodyUse)
         case .application:
             let (head, arguments) = InductiveFamily.peelApplicationSpine(term)
             let passedThrough = arguments.count >= parameters.count
@@ -1144,12 +1320,16 @@ public struct TypeChecker {
         let normalizedExpected = try normalizedForComparison(expected)
         let normalizedActual = try normalizedForComparison(actual)
         if normalizedExpected == normalizedActual { return }
-        guard conversion.areDefinitionallyEqualAssumingNormalized(
+        if conversion.areDefinitionallyEqualAssumingNormalized(
             normalizedExpected,
             normalizedActual
-        ) else {
-            throw TypeError.typeMismatch(expected: expected, actual: actual)
+        ) {
+            return
         }
+        if try typedConvertibilityFallback(normalizedExpected, normalizedActual) {
+            return
+        }
+        throw TypeError.typeMismatch(expected: expected, actual: actual)
     }
 
     /// Conversion first; on failure, solve metavariables via unification (type inference).
@@ -1164,6 +1344,9 @@ public struct TypeChecker {
         ) {
             return
         }
+        if try typedConvertibilityFallback(normalizedExpected, normalizedActual) {
+            return
+        }
         do {
             try Unifier.unify(
                 normalizedExpected,
@@ -1175,6 +1358,76 @@ public struct TypeChecker {
         } catch is UnificationError {
             throw TypeError.typeMismatch(expected: expected, actual: actual)
         }
+    }
+
+    /// When structural equality fails, infer a shared type and apply Π-η / proof irrelevance.
+    private mutating func typedConvertibilityFallback(_ left: Term, _ right: Term) throws -> Bool {
+        guard typedConvertibilityDepth == 0 else { return false }
+        typedConvertibilityDepth += 1
+        defer { typedConvertibilityDepth -= 1 }
+
+        let environment = typingEnvironment
+        guard let leftType = try? typeCheck(term: left, environment: environment),
+              let rightType = try? typeCheck(term: right, environment: environment)
+        else {
+            return false
+        }
+        let normalizedLeftType = try normalizedForComparison(leftType)
+        let normalizedRightType = try normalizedForComparison(rightType)
+        guard conversion.areDefinitionallyEqualAssumingNormalized(
+            normalizedLeftType,
+            normalizedRightType
+        ) else {
+            return false
+        }
+        return try areConvertibleTyped(
+            left,
+            right,
+            at: normalizedLeftType,
+            environment: environment
+        )
+    }
+
+    private mutating func areConvertibleTyped(
+        _ left: Term,
+        _ right: Term,
+        at type: Term,
+        environment: [String: Term]
+    ) throws -> Bool {
+        if left == right { return true }
+        let normalizedLeft = try normalizedForComparison(left)
+        let normalizedRight = try normalizedForComparison(right)
+        if conversion.areDefinitionallyEqualAssumingNormalized(normalizedLeft, normalizedRight) {
+            return true
+        }
+
+        let normalizedType = try normalizeForChecking(type)
+        let sortOfType = try typeCheck(term: normalizedType, environment: environment)
+        if case .prop = try normalizeForChecking(sortOfType).kind {
+            return true
+        }
+
+        if case .pi(let hint, let domain, let rawBody) = normalizedType.kind {
+            var used = Set(environment.keys)
+            used.formUnion(normalizedLeft.freeVariables)
+            used.formUnion(normalizedRight.freeVariables)
+            used.formUnion(domain.freeVariables)
+            let name = freshBinder(hint, used: &used)
+            var extended = environment
+            extended[name] = domain
+            let argument = Term.variable(name)
+            let leftApp = Term.application(function: normalizedLeft, argument: argument)
+            let rightApp = Term.application(function: normalizedRight, argument: argument)
+            let bodyType = rawBody.instantiated(with: argument)
+            return try areConvertibleTyped(
+                leftApp,
+                rightApp,
+                at: bodyType,
+                environment: extended
+            )
+        }
+
+        return false
     }
 
     private mutating func normalizeForChecking(_ term: Term) throws -> Term {
@@ -1292,12 +1545,25 @@ public struct TypeChecker {
                 type: expandPolymorphicConstants(in: type),
                 body: expandPolymorphicConstants(in: body)
             )
+        case .sigma(let hint, let type, let body):
+            return .rawSigma(
+                hint: hint,
+                type: expandPolymorphicConstants(in: type),
+                body: expandPolymorphicConstants(in: body)
+            )
         case .abstraction(let hint, let type, let body):
             return .rawAbstraction(
                 hint: hint,
                 type: expandPolymorphicConstants(in: type),
                 body: expandPolymorphicConstants(in: body)
             )
+        case .pair(let fst, let snd):
+            return .pair(
+                fst: expandPolymorphicConstants(in: fst),
+                snd: expandPolymorphicConstants(in: snd)
+            )
+        case .projection(let projected, let index):
+            return .projection(expandPolymorphicConstants(in: projected), index: index)
         case .localLet(let hint, let type, let value, let body):
             return .rawLocalLet(
                 hint: hint,
@@ -1583,8 +1849,12 @@ public struct TypeChecker {
             return unresolvedTermHoles(in: type)
                 .union(unresolvedTermHoles(in: value))
                 .union(unresolvedTermHoles(in: body))
-        case .pi(_, let domain, let body):
+        case .pi(_, let domain, let body), .sigma(_, let domain, let body):
             return unresolvedTermHoles(in: domain).union(unresolvedTermHoles(in: body))
+        case .pair(let fst, let snd):
+            return unresolvedTermHoles(in: fst).union(unresolvedTermHoles(in: snd))
+        case .projection(let projected, _):
+            return unresolvedTermHoles(in: projected)
         case .match(let scrutinee, let motive, let cases):
             return cases.values.reduce(
                 unresolvedTermHoles(in: scrutinee).union(unresolvedTermHoles(in: motive))
@@ -1975,6 +2245,9 @@ public struct TypeChecker {
     ) throws {
         try ensureTermIsScoped(expected, environment: environment)
         try ensureTermIsScoped(actual, environment: environment)
+        let previousEnvironment = typingEnvironment
+        typingEnvironment = environment
+        defer { typingEnvironment = previousEnvironment }
         try ensureConvertible(expected: expected, actual: actual)
     }
 

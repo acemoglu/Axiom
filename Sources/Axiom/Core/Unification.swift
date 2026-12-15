@@ -92,9 +92,24 @@ public struct Unifier {
             try unifyNormalized(b1, b2, conversion: conversion, unfolding: unfolding, context: &context)
             return
 
+        case (.sigma(_, let ty1, let b1), .sigma(_, let ty2, let b2)):
+            try unifyNormalized(ty1, ty2, conversion: conversion, unfolding: unfolding, context: &context)
+            try unifyNormalized(b1, b2, conversion: conversion, unfolding: unfolding, context: &context)
+            return
+
         case (.abstraction(_, let ty1, let b1), .abstraction(_, let ty2, let b2)):
             try unifyNormalized(ty1, ty2, conversion: conversion, unfolding: unfolding, context: &context)
             try unifyNormalized(b1, b2, conversion: conversion, unfolding: unfolding, context: &context)
+            return
+
+        case (.pair(let f1, let s1), .pair(let f2, let s2)):
+            try unifyNormalized(f1, f2, conversion: conversion, unfolding: unfolding, context: &context)
+            try unifyNormalized(s1, s2, conversion: conversion, unfolding: unfolding, context: &context)
+            return
+
+        case (.projection(let p1, let i1), .projection(let p2, let i2)):
+            guard i1 == i2 else { throw UnificationError.unificationMismatch(t1, t2) }
+            try unifyNormalized(p1, p2, conversion: conversion, unfolding: unfolding, context: &context)
             return
 
         case (.inductive(let n1, let s1), .inductive(let n2, let s2)):
@@ -182,11 +197,30 @@ public struct Unifier {
                 body: applyMetas(body, context: context, visited: &visited)
             )
 
+        case .sigma(let hint, let type, let body):
+            return .rawSigma(
+                hint: hint,
+                type: applyMetas(type, context: context, visited: &visited),
+                body: applyMetas(body, context: context, visited: &visited)
+            )
+
         case .abstraction(let hint, let type, let body):
             return .rawAbstraction(
                 hint: hint,
                 type: applyMetas(type, context: context, visited: &visited),
                 body: applyMetas(body, context: context, visited: &visited)
+            )
+
+        case .pair(let fst, let snd):
+            return .pair(
+                fst: applyMetas(fst, context: context, visited: &visited),
+                snd: applyMetas(snd, context: context, visited: &visited)
+            )
+
+        case .projection(let term, let index):
+            return .projection(
+                applyMetas(term, context: context, visited: &visited),
+                index: index
             )
 
         case .localLet(let hint, let type, let value, let body):
